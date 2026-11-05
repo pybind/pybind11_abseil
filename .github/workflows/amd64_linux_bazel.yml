@@ -42,7 +42,11 @@ jobs:
           # default Python.
           - {runner: ubuntu-26.04, cc: clang-22, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12'}
           # Compiler and Ubuntu LTS variations (GCC 15, GCC 13, GCC 11, Clang 14).
-          - {runner: ubuntu-26.04, cc: gcc, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12'}
+          # Abseil 20260526.0 includes <bmi2intrin.h> directly under
+          # `#ifdef __BMI2__`, which GCC rejects, and Ubuntu 26.04's GCC 15
+          # defines __BMI2__ by default:
+          # https://github.com/abseil/abseil-cpp/issues/2072
+          - {runner: ubuntu-26.04, cc: gcc, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12', extra_flags: '--copt=-mno-bmi2 --host_copt=-mno-bmi2'}
           - {runner: ubuntu-24.04, cc: gcc, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12'}
           - {runner: ubuntu-22.04, cc: gcc, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12'}
           - {runner: ubuntu-22.04, cc: clang-14, bazel: 9.x, mode: fastbuild, cpp: 17, python: '3.12'}
@@ -96,6 +100,7 @@ jobs:
           -c ${{matrix.mode}}
           --@rules_python//python/config_settings:python_version=${{matrix.python}}
           --cxxopt=-std=c++${{matrix.cpp}} --host_cxxopt=-std=c++${{matrix.cpp}}
+          ${{matrix.extra_flags}}
           --subcommands=pretty_print
           //...
       - name: Test
@@ -105,6 +110,7 @@ jobs:
           -c ${{matrix.mode}}
           --@rules_python//python/config_settings:python_version=${{matrix.python}}
           --cxxopt=-std=c++${{matrix.cpp}} --host_cxxopt=-std=c++${{matrix.cpp}}
+          ${{matrix.extra_flags}}
           --subcommands=pretty_print
           //...
 
