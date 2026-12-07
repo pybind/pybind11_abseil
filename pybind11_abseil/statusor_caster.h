@@ -9,8 +9,6 @@
 #include <pybind11/pybind11.h>
 #include <pybind11/type_caster_pyobject_ptr.h>
 
-#include <stdexcept>
-#include <type_traits>
 #include <utility>
 
 #include "absl/status/status.h"
@@ -25,10 +23,9 @@ namespace detail {
 
 template <typename PayloadType>
 struct NoThrowStatusType<absl::StatusOr<PayloadType>> {
-  using NoThrowAbslStatus = type_caster_base<absl::Status>;
-  static constexpr auto name = const_name("Union[") + NoThrowAbslStatus::name +
-                               const_name(", ") +
-                               make_caster<PayloadType>::name + const_name("]");
+  static constexpr auto name =
+      const_name("Union[") + NoThrowStatusType<absl::Status>::name +
+      const_name(", ") + make_caster<PayloadType>::name + const_name("]");
 };
 
 // Convert absl::StatusOr<T>.
@@ -58,25 +55,58 @@ struct type_caster<absl::StatusOr<PayloadType>> {
 #endif
 
   bool load(handle src, bool convert) {
-    PayloadCaster payload_caster;
-    if (payload_caster.load(src, convert)) {
-      value = cast_op<PayloadType>(std::move(payload_caster));
-      return true;
+    // Try exact payload match first without conversions (avoids formatting and
+    // clearing a Python TypeError when src is an error Status).
+    {
+      PayloadCaster payload_caster;
+      if (payload_caster.load(src, /*convert=*/false)) {
+        value = cast_op<PayloadType>(std::move(payload_caster));
+        return true;
+      }
+    }
+    if (!src.is_none()) {
+      StatusCaster status_caster;
+      if (status_caster.load(src, /*convert=*/false)) {
+        absl::Status status = cast_op<absl::Status>(std::move(status_caster));
+        if (status.ok()) {
+          throw cast_error(
+              "An OK status is not a valid constructor argument to "
+              "StatusOr<T>.");
+        }
+        value = std::move(status);
+        return true;
+      }
+    }
+    if (!convert) {
+      return false;
+    }
+    // Use fresh caster instances for the converting pass so stateful custom
+    // casters are not reused after a failed load(). Allow nullable payloads
+    // (e.g. T*, shared_ptr<T>, std::function, bool) to accept None here before
+    // rejecting None as an invalid StatusOr<T>.
+    {
+      PayloadCaster payload_caster;
+      if (payload_caster.load(src, /*convert=*/true)) {
+        value = cast_op<PayloadType>(std::move(payload_caster));
+        return true;
+      }
     }
     if (src.is_none()) {
       throw cast_error(
           "None is not a valid value for a StatusOr<T> argument.");
     }
-    StatusCaster status_caster;
-    if (status_caster.load(src, convert)) {
-      absl::Status status = cast_op<absl::Status>(std::move(status_caster));
-      if (status.ok()) {
-        throw cast_error(
-            "An OK status is not a valid constructor argument to StatusOr<T>.");
-      } else {
-        value = status;
+    {
+      StatusCaster status_caster;
+      if (status_caster.load(src, /*convert=*/true)) {
+        absl::Status status = cast_op<absl::Status>(std::move(status_caster));
+        if (status.ok()) {
+          throw cast_error(
+              "An OK status is not a valid constructor argument to "
+              "StatusOr<T>.");
+        }
+        value = std::move(status);
+        return true;
       }
-      return true;
     }
     return false;
   }

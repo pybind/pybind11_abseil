@@ -2,6 +2,10 @@
 
 #include <pybind11/pybind11.h>
 
+#include <stdexcept>
+
+#include "pybind11_abseil/native_status/api.h"
+
 namespace pybind11 {
 namespace google {
 
@@ -15,7 +19,12 @@ module_ ImportStatusModule(bool bypass_regular_import) {
         " Please change the calling code to"
         " call this function without arguments.");
   }
-  return module_::import(PYBIND11_TOSTRING(PYBIND11_ABSEIL_STATUS_MODULE_PATH));
+  module_ status_module =
+      module_::import(PYBIND11_TOSTRING(PYBIND11_ABSEIL_STATUS_MODULE_PATH));
+  if (pybind11_abseil::ImportAbslStatusApi() == nullptr) {
+    throw error_already_set();
+  }
+  return status_module;
 }
 
 }  // namespace google

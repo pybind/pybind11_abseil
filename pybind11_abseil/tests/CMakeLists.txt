@@ -99,4 +99,21 @@ add_test(
     ${CMAKE_CURRENT_SOURCE_DIR}/status_example_test.py
   WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
 
+# native_status_api_test_ext ===================================================
+
+pybind11_add_module(native_status_api_test_ext MODULE
+                    native_status_api_test_ext.cc)
+pybind11_abseil_build_tree_module(native_status_api_test_ext)
+
+target_link_libraries(native_status_api_test_ext PRIVATE native_status_api
+                                                         absl::status)
+
+# native_status_test ===========================================================
+
+add_test(
+  NAME native_status_test
+  COMMAND ${CMAKE_COMMAND} -E env PYTHONPATH=${CMAKE_BINARY_DIR}
+          ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/native_status_test.py
+  WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})
+
 # OMITTED (help appreciated): status_testing_no_cpp_eh_test

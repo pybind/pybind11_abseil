@@ -184,15 +184,17 @@ class StatusTest(parameterized.TestCase):
 
   def test_init_from_serialized_exception_unexpected_len_state(self):
     with self.assertRaisesRegex(
-        ValueError, r'Unexpected len\(state\) == 4'
-        r' \[.*register_status_bindings\.cc:[0-9]+\]'):
+        ValueError,
+        r'Unexpected len\(state\) == 4 \[.*status_object\.cc:[0-9]+\]',
+    ):
       status.Status(status.InitFromTag.serialized, (0, 0, 0, 0))
 
   def test_init_from_serialized_exception_unexpected_len_ap_item_tup(self):
     with self.assertRaisesRegex(
         ValueError,
         r'Unexpected len\(tuple\) == 3 where \(type_url, payload\) is expected'
-        r' \[.*register_status_bindings\.cc:[0-9]+\]'):
+        r' \[.*status_object\.cc:[0-9]+\]',
+    ):
       status.Status(
           status.InitFromTag.serialized,
           (status.StatusCode.CANCELLED, '', ((0, 0, 0),)),

@@ -29,13 +29,17 @@ pybind_library(
     ],
 )
 
-pybind_library(
+cc_library(
     name = "ok_status_singleton_lib",
     srcs = ["ok_status_singleton_lib.cc"],
     hdrs = ["ok_status_singleton_lib.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//pybind11_abseil/native_status:api",
+        "//pybind11_abseil/native_status:python_h",
+        "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/status",
+        "@rules_python//python/cc:current_py_cc_headers",  # buildcleaner: keep
     ],
 )
 
@@ -69,9 +73,6 @@ pybind_library(
     name = "check_status_module_imported",
     hdrs = ["check_status_module_imported.h"],
     visibility = ["//visibility:private"],
-    deps = [
-        "@abseil-cpp//absl/status",
-    ],
 )
 
 pybind_library(
@@ -83,9 +84,8 @@ pybind_library(
         ":ok_status_singleton_lib",
         ":status_not_ok_exception",
         "//pybind11_abseil/compat:status_from_py_exc",
-        "//pybind11_abseil/cpp_capsule_tools:raw_ptr_from_capsule",
+        "//pybind11_abseil/native_status:api",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
     ],
 )
 
@@ -102,55 +102,25 @@ pybind_library(
     ],
 )
 
-cc_library(
-    name = "init_from_tag",
-    hdrs = ["init_from_tag.h"],
-    visibility = ["//visibility:private"],
-)
-
-pybind_library(
-    name = "utils_pybind11_absl",
-    srcs = ["utils_pybind11_absl.cc"],
-    hdrs = ["utils_pybind11_absl.h"],
-    visibility = ["//visibility:private"],
-    deps = [
-        "@abseil-cpp//absl/strings",
-    ],
-)
-
-pybind_library(
-    name = "register_status_bindings",
-    srcs = ["register_status_bindings.cc"],
-    hdrs = ["register_status_bindings.h"],
-    visibility = ["//visibility:private"],
-    deps = [
-        ":absl_casters",
-        ":init_from_tag",
-        ":no_throw_status",
-        ":ok_status_singleton_lib",
-        ":status_caster",
-        ":status_not_ok_exception",
-        ":utils_pybind11_absl",
-        "//pybind11_abseil/cpp_capsule_tools:raw_ptr_from_capsule",
-        "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
-        "@abseil-cpp//absl/strings",
-    ],
-)
-
 pybind_library(
     name = "status_pyinit_google3",
     srcs = ["status_pyinit_google3.cc"],
     visibility = ["//visibility:private"],
     deps = [
-        ":register_status_bindings",
+        ":status_not_ok_exception",
+        "//pybind11_abseil/native_status",
+        "//pybind11_abseil/native_status:api",
     ],
+    alwayslink = True,
 )
 
 pybind_extension(
     name = "status",
     srcs = ["status_py_extension_stub.cc"],
-    deps = [":status_pyinit_google3"],
+    deps = [
+        ":status_pyinit_google3",
+        "//pybind11_abseil/native_status:python_h",
+    ],
 )
 
 pybind_library(
@@ -158,6 +128,7 @@ pybind_library(
     srcs = ["import_status_module.cc"],
     hdrs = ["import_status_module.h"],
     data = [":status"],
+    deps = ["//pybind11_abseil/native_status:api"],
 )
 
 pybind_library(

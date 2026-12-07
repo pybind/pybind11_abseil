@@ -1,27 +1,46 @@
-#include <pybind11/conduit/wrap_include_python_h.h>
 #include <pybind11/pybind11.h>
 
-#include "pybind11_abseil/register_status_bindings.h"
+#include <atomic>
+#include <exception>
+
+#include "pybind11_abseil/native_status/api.h"
+#include "pybind11_abseil/native_status/module.h"
+#include "pybind11_abseil/status_not_ok_exception.h"
 
 namespace {
 
-PyObject* this_module_init() noexcept {
-  PYBIND11_CHECK_PYTHON_VERSION
-  PYBIND11_ENSURE_INTERNALS_READY
-  static pybind11::module_::module_def module_def_status;
-  auto m = pybind11::module_::create_extension_module("status", nullptr,
-                                                      &module_def_status);
-  try {
-    pybind11::google::internal::RegisterStatusBindings(m);
-    return m.ptr();
+// Registers the global pybind11 exception translator for StatusNotOk when the
+// status module is imported from Python so extensions depending only on
+// :status_not_ok_exception (without calling C++ ImportStatusModule()) continue
+// to translate pybind11::google::StatusNotOk into Python StatusNotOk.
+void RegisterStatusNotOkExceptionTranslatorOnce() {
+  static std::atomic<bool> registered{false};
+  if (registered.exchange(true, std::memory_order_acq_rel)) {
+    return;
   }
-  PYBIND11_CATCH_INIT_EXCEPTIONS;
-  return nullptr;
+  pybind11::register_exception_translator([](std::exception_ptr p) {
+    try {
+      if (p) {
+        std::rethrow_exception(p);
+      }
+    } catch (const pybind11::google::StatusNotOk& e) {
+      if (e.status().ok()) {
+        PyErr_SetString(PyExc_AssertionError, "");
+        return;
+      }
+      const PyAbslStatusApi* api = pybind11_abseil::ImportAbslStatusApi();
+      if (api != nullptr) {
+        api->set_error_if_not_ok(e.status());
+      }
+    }
+  });
 }
 
 }  // namespace
 
 extern "C" PyObject*
 GooglePyInit_google3_third__party_pybind11__abseil_status() {
-  return this_module_init();
+  RegisterStatusNotOkExceptionTranslatorOnce();
+  return PyModuleDef_Init(
+      pybind11_abseil::native_status::GetNativeStatusModuleDef());
 }

@@ -1,5 +1,8 @@
+import threading
+
 from absl.testing import absltest
 from absl.testing import parameterized
+
 from pybind11_abseil import status
 from pybind11_abseil.tests import status_example
 
@@ -217,6 +220,201 @@ class StatusTest(parameterized.TestCase):
     code, msg = status_example.extract_code_message(None)
     self.assertEqual(code, status.StatusCode.OK)
     self.assertEqual(msg, '')
+
+  def test_status_caster_mutable_ptr_mutates_owned_status(self):
+    mutable_status = status.Status(status.StatusCode.CANCELLED, 'before')
+    status_example.mutate_status_ptr(mutable_status, 'after')
+    self.assertEqual(mutable_status.code(), status.StatusCode.INTERNAL)
+    self.assertEqual(mutable_status.message(), 'after')
+
+  @parameterized.named_parameters(
+      dict(testcase_name='none', make_status=lambda: None),
+      dict(testcase_name='ok_singleton', make_status=status.Status.OkStatus),
+      dict(
+          testcase_name='const_borrowed',
+          make_status=lambda: status_example.make_status_ref(
+              status.StatusCode.CANCELLED, 'const'
+          ),
+      ),
+      dict(
+          testcase_name='copied_capsule',
+          make_status=lambda: AbslStatusCapsule(False),
+      ),
+  )
+  def test_status_caster_mutable_ptr_rejects_immutable(self, make_status):
+    with self.assertRaises(TypeError):
+      status_example.mutate_status_ptr(make_status(), 'after')
+
+  def test_status_caster_consume_by_value(self):
+    self.assertEqual(
+        status_example.consume_status_by_value(None),
+        (status.StatusCode.OK, ''),
+    )
+    self.assertEqual(
+        status_example.consume_status_by_value(status.Status.OkStatus()),
+        (status.StatusCode.OK, ''),
+    )
+    self.assertEqual(
+        status_example.consume_status_by_value(
+            status.Status(status.StatusCode.NOT_FOUND, 'missing')
+        ),
+        (status.StatusCode.NOT_FOUND, 'missing'),
+    )
+    self.assertEqual(
+        status_example.consume_status_by_value(AbslStatusCapsule(False)),
+        (
+            status.StatusCode.ALREADY_EXISTS,
+            'Made by make_absl_status_capsule.',
+        ),
+    )
+
+  def test_status_caster_consume_by_value_concurrent_mutation(self):
+    shared = status.Status(status.StatusCode.INTERNAL, 'concurrent')
+    errors: list[Exception] = []
+    barrier = threading.Barrier(6)
+
+    def writer(thread_id: int) -> None:
+      try:
+        barrier.wait()
+        for i in range(200):
+          key = f'key_{thread_id}_{i % 4}'
+          shared.SetPayload(key, f'val_{i}')
+          if i % 2 == 0:
+            shared.ErasePayload(key)
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    def reader() -> None:
+      try:
+        barrier.wait()
+        for _ in range(200):
+          code, msg = status_example.consume_status_by_value(shared)
+          if code != status.StatusCode.INTERNAL or msg != 'concurrent':
+            raise AssertionError(f'Unexpected status: {(code, msg)!r}')
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(2)] + [
+        threading.Thread(target=reader) for _ in range(4)
+    ]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+    self.assertEmpty(errors)
+
+  def test_reimport_status_module_is_idempotent(self):
+    reimported = status_example.reimport_status_module()
+    self.assertIs(reimported.Status, status.Status)
+
+  def test_py_isinstance_status_and_status_code(self):
+    class _StatusSubclass(status.Status):
+      pass
+
+    self.assertTrue(
+        status_example.is_status_instance(
+            status.Status(status.StatusCode.INTERNAL, 'err')
+        )
+    )
+    self.assertTrue(status_example.is_status_instance(status.Status.OkStatus()))
+    self.assertTrue(status_example.is_status_instance(_StatusSubclass()))
+    self.assertTrue(
+        status_example.is_const_status_instance(status.Status.OkStatus())
+    )
+    self.assertFalse(status_example.is_status_instance(None))
+    self.assertFalse(status_example.is_status_instance('not a status'))
+    self.assertFalse(status_example.is_status_instance(status.StatusCode.OK))
+
+    self.assertTrue(
+        status_example.is_status_code_instance(status.StatusCode.NOT_FOUND)
+    )
+    self.assertTrue(
+        status_example.is_const_status_code_instance(status.StatusCode.OK)
+    )
+    self.assertFalse(status_example.is_status_code_instance(None))
+    self.assertFalse(status_example.is_status_code_instance(0))
+    self.assertFalse(
+        status_example.is_status_code_instance(status.Status.OkStatus())
+    )
+
+  def test_statusor_nullable_payload_accepts_none(self):
+    self.assertEqual(status_example.check_statusor_ptr(None), 0)
+    self.assertEqual(
+        status_example.check_statusor_ptr(
+            status.Status(status.StatusCode.CANCELLED, 'err')
+        ),
+        -1,
+    )
+
+  def test_status_in_tuple_and_const_overload_fallback(self):
+    self.assertEqual(
+        status_example.accept_status_tuple(
+            (7, status.Status(status.StatusCode.NOT_FOUND, 'missing'))
+        ),
+        (7, status.StatusCode.NOT_FOUND, 'missing'),
+    )
+    self.assertEqual(
+        status_example.overload_status_ref(
+            status.Status(status.StatusCode.INTERNAL, 'mut')
+        ),
+        'mutable',
+    )
+    self.assertEqual(
+        status_example.overload_status_ref(status.Status.OkStatus()), 'const'
+    )
+    self.assertEqual(status_example.overload_status_ref(None), 'const')
+
+  def test_mutable_status_ref_and_take_ownership_ptr(self):
+    borrowed = status_example.make_mutable_status_ref()
+    borrowed.SetPayload('k', 'v')
+    self.assertEqual(borrowed.AllPayloads(), ((b'k', b'v'),))
+
+    self.assertIsNone(
+        status_example.return_owned_status_ptr(status.StatusCode.OK, '')
+    )
+    with self.assertRaises(status.StatusNotOk):
+      status_example.return_owned_status_ptr(
+          status.StatusCode.INVALID_ARGUMENT, 'bad'
+      )
+
+  def test_throw_ok_status_not_ok_raises_assertion_error(self):
+    with self.assertRaises(AssertionError):
+      status_example.throw_ok_status_not_ok()
+
+  def test_status_caster_const_ref_concurrent_mutation(self):
+    shared = status.Status(status.StatusCode.INTERNAL, 'concurrent_const')
+    errors: list[Exception] = []
+    barrier = threading.Barrier(6)
+
+    def writer(thread_id: int) -> None:
+      try:
+        barrier.wait()
+        for i in range(200):
+          key = f'key_{thread_id}_{i % 4}'
+          shared.SetPayload(key, f'val_{i}')
+          if i % 2 == 0:
+            shared.ErasePayload(key)
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    def reader() -> None:
+      try:
+        barrier.wait()
+        for _ in range(200):
+          code, msg = status_example.extract_code_message(shared)
+          if code != status.StatusCode.INTERNAL or msg != 'concurrent_const':
+            raise AssertionError(f'Unexpected status: {(code, msg)!r}')
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(2)] + [
+        threading.Thread(target=reader) for _ in range(4)
+    ]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+    self.assertEmpty(errors)
 
   def test_return_ok_status_return_value_policy_clif_automatic(self):
     self.assertIsNone(status_example.return_ok_status(False))

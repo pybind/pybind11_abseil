@@ -9,6 +9,28 @@ package(default_applicable_licenses = ["//pybind11_abseil:license"])
 licenses(["notice"])
 
 pybind_extension(
+    name = "native_status_api_test_ext",
+    testonly = True,
+    srcs = ["native_status_api_test_ext.cc"],
+    deps = [
+        "//pybind11_abseil/native_status:api",
+        "//pybind11_abseil/native_status:python_h",
+        "@abseil-cpp//absl/status",
+    ],
+)
+
+py_test(
+    name = "native_status_test",
+    srcs = ["native_status_test.py"],
+    data = [
+        ":native_status_api_test_ext",
+        "//pybind11_abseil:status",
+    ],
+    python_version = "PY3",
+    deps = [requirement("absl_py")],
+)
+
+pybind_extension(
     name = "cpp_capsule_tools_testing",
     srcs = ["cpp_capsule_tools_testing.cc"],
     deps = [
