@@ -3,7 +3,9 @@
 # All rights reserved. Use of this source code is governed by a
 # BSD-style license that can be found in the LICENSE file.
 
+import os
 import sys
+import sysconfig
 
 from absl.testing import absltest
 
@@ -19,6 +21,14 @@ class OkStatusSingletonTest(absltest.TestCase):
     else:
       expected_repr_cap = '<capsule object "::absl::Status" at 0x'
     self.assertStartsWith(repr(cap), expected_repr_cap)
+
+  def test_free_threaded_gil_remains_disabled(self):
+    if (
+        sysconfig.get_config_var('Py_GIL_DISABLED')
+        and os.environ.get('PYTHON_GIL') != '1'
+    ):
+      self.assertFalse(sys._is_gil_enabled())
+
 
 if __name__ == '__main__':
   absltest.main()

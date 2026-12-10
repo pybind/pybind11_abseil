@@ -1,5 +1,6 @@
 add_subdirectory(compat)
 add_subdirectory(cpp_capsule_tools)
+add_subdirectory(native_status)
 
 # absl_casters ============================================================
 add_library(absl_casters INTERFACE)
@@ -30,7 +31,8 @@ add_library(pybind11_abseil::ok_status_singleton_lib ALIAS
 target_include_directories(ok_status_singleton_lib
                            INTERFACE $<BUILD_INTERFACE:${TOP_LEVEL_DIR}>)
 
-target_link_libraries(ok_status_singleton_lib PUBLIC absl::status)
+target_link_libraries(ok_status_singleton_lib
+                      PUBLIC native_status_api absl::no_destructor absl::status)
 
 # ok_status_singleton_pyinit_google3 ===========================================
 
@@ -94,11 +96,11 @@ target_include_directories(status_caster
 target_link_libraries(
   status_caster
   INTERFACE check_status_module_imported
+            native_status_api
             no_throw_status
             ok_status_singleton_lib
             status_from_py_exc
             status_not_ok_exception
-            raw_ptr_from_capsule
             absl::status
             absl::statusor)
 
@@ -137,15 +139,16 @@ target_link_libraries(
   register_status_bindings
   PUBLIC absl_casters
          init_from_tag
-         no_throw_status
+         native_status_api
          ok_status_singleton_lib
-         status_caster
          status_not_ok_exception
          utils_pybind11_absl
-         raw_ptr_from_capsule
+         absl::cord
+         absl::flat_hash_set
+         absl::no_destructor
          absl::status
-         absl::statusor
-         absl::strings)
+         absl::strings
+         absl::synchronization)
 
 # status_pyinit_google3 ========================================================
 
@@ -187,6 +190,8 @@ add_library(pybind11_abseil::import_status_module ALIAS import_status_module)
 
 target_include_directories(import_status_module
                            INTERFACE $<BUILD_INTERFACE:${TOP_LEVEL_DIR}>)
+
+target_link_libraries(import_status_module PUBLIC native_status_api)
 
 add_dependencies(import_status_module status_py_extension_stub)
 

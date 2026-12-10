@@ -35,6 +35,8 @@ pybind_library(
     hdrs = ["ok_status_singleton_lib.h"],
     visibility = ["//visibility:public"],
     deps = [
+        "//pybind11_abseil/native_status:api",
+        "@abseil-cpp//absl/base:no_destructor",
         "@abseil-cpp//absl/status",
     ],
 )
@@ -83,9 +85,8 @@ pybind_library(
         ":ok_status_singleton_lib",
         ":status_not_ok_exception",
         "//pybind11_abseil/compat:status_from_py_exc",
-        "//pybind11_abseil/cpp_capsule_tools:raw_ptr_from_capsule",
+        "//pybind11_abseil/native_status:api",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
     ],
 )
 
@@ -126,15 +127,17 @@ pybind_library(
     deps = [
         ":absl_casters",
         ":init_from_tag",
-        ":no_throw_status",
         ":ok_status_singleton_lib",
-        ":status_caster",
         ":status_not_ok_exception",
         ":utils_pybind11_absl",
-        "//pybind11_abseil/cpp_capsule_tools:raw_ptr_from_capsule",
+        "//pybind11_abseil/native_status:api",
+        "@abseil-cpp//absl/base:core_headers",
+        "@abseil-cpp//absl/base:no_destructor",
+        "@abseil-cpp//absl/container:flat_hash_set",
         "@abseil-cpp//absl/status",
-        "@abseil-cpp//absl/status:statusor",
         "@abseil-cpp//absl/strings",
+        "@abseil-cpp//absl/strings:cord",
+        "@abseil-cpp//absl/synchronization",
     ],
 )
 
@@ -158,6 +161,7 @@ pybind_library(
     srcs = ["import_status_module.cc"],
     hdrs = ["import_status_module.h"],
     data = [":status"],
+    deps = ["//pybind11_abseil/native_status:api"],
 )
 
 pybind_library(

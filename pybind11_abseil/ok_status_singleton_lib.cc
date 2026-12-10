@@ -1,57 +1,52 @@
 #include "pybind11_abseil/ok_status_singleton_lib.h"
 
-#include <pybind11/conduit/wrap_include_python_h.h>
+#include <atomic>
 
+#include "absl/base/no_destructor.h"
 #include "absl/status/status.h"
+#include "pybind11_abseil/native_status/api.h"
 
 namespace pybind11_abseil {
 
 const absl::Status* OkStatusSingleton() {
-  static const absl::Status* singleton = new absl::Status();
-  return singleton;
+  static const absl::NoDestructor<absl::Status> kSingleton;
+  return kSingleton.get();
 }
 
 PyObject* PyOkStatusSingleton() {
-  static bool first_call = true;
-  static PyObject* py_singleton = nullptr;
-  if (first_call) {
-    PyObject* imported_mod =
-        PyImport_ImportModule("pybind11_abseil.status");
-    if (imported_mod == nullptr) {
-      PyErr_Clear();
-      py_singleton =
-          PyCapsule_New(const_cast<absl::Status*>(OkStatusSingleton()),
-                        "::absl::Status", nullptr);
-      first_call = false;
-      if (py_singleton == nullptr) {
-        return nullptr;
-      }
-    } else {
-      PyObject* make_fn =
-          PyObject_GetAttrString(imported_mod, "_make_py_ok_status_singleton");
-      Py_DECREF(imported_mod);
-      if (make_fn == nullptr) {
-        first_call = false;
-        return nullptr;
-      }
-      PyObject* call_result = PyObject_CallObject(make_fn, nullptr);
-      Py_DECREF(make_fn);
-      if (call_result == nullptr) {
-        first_call = false;
-        return nullptr;
-      }
-      assert(call_result != Py_None);
-      py_singleton = call_result;
+  static std::atomic<PyObject*> cached_singleton{nullptr};
+  PyObject* existing = cached_singleton.load(std::memory_order_acquire);
+  if (existing != nullptr) {
+    Py_INCREF(existing);
+    return existing;
+  }
+
+  PyObject* candidate = nullptr;
+  const PyAbslStatusApi* api = ImportAbslStatusApi();
+  if (api != nullptr) {
+    candidate = api->get_ok_status_singleton();
+    if (candidate == nullptr) {
+      return nullptr;
     }
-    first_call = false;
+  } else {
+    PyErr_Clear();
+    candidate = PyCapsule_New(const_cast<absl::Status*>(OkStatusSingleton()),
+                              "::absl::Status", nullptr);
+    if (candidate == nullptr) {
+      return nullptr;
+    }
   }
-  if (py_singleton == nullptr) {
-    PyErr_SetString(PyExc_SystemError,
-                    "FAILED: pybind11_abseil::PyOkStatusSingleton()");
-    return nullptr;
+
+  PyObject* expected = nullptr;
+  if (cached_singleton.compare_exchange_strong(expected, candidate,
+                                               std::memory_order_release,
+                                               std::memory_order_acquire)) {
+    Py_INCREF(candidate);
+    return candidate;
   }
-  Py_INCREF(py_singleton);
-  return py_singleton;
+  Py_DECREF(candidate);
+  Py_INCREF(expected);
+  return expected;
 }
 
 }  // namespace pybind11_abseil

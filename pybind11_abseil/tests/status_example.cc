@@ -1,7 +1,9 @@
 #include <pybind11/pybind11.h>
+#include <pybind11/stl.h>
 
 #include <memory>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "absl/memory/memory.h"
@@ -113,7 +115,11 @@ absl::StatusOr<int> CallGetRedirectToPython(IntGetter* ptr, int i) {
       "Function parameter should not be nullptr.");
 }
 
+#ifdef Py_GIL_DISABLED
+PYBIND11_MODULE(status_example, m, mod_gil_not_used()) {
+#else
 PYBIND11_MODULE(status_example, m) {
+#endif
   m.attr("PYBIND11_HAS_RETURN_VALUE_POLICY_CLIF_AUTOMATIC") =
 #if defined(PYBIND11_HAS_RETURN_VALUE_POLICY_CLIF_AUTOMATIC)
       true;
@@ -137,6 +143,61 @@ PYBIND11_MODULE(status_example, m) {
   m.def("extract_code_message", [](const absl::Status& status) {
     return pybind11::make_tuple(status.code(), std::string(status.message()));
   });
+
+  m.def("mutate_status_ptr", [](absl::Status* status, const std::string& msg) {
+    *status = absl::InternalError(msg);
+  });
+
+  m.def("consume_status_by_value", [](absl::Status status) {
+    return pybind11::make_tuple(status.code(), std::string(status.message()));
+  });
+
+  m.def("reimport_status_module",
+        []() { return pybind11::google::ImportStatusModule(); });
+
+  m.def("is_status_instance",
+        [](handle obj) { return isinstance<absl::Status>(obj); });
+  m.def("is_const_status_instance",
+        [](handle obj) { return isinstance<const absl::Status>(obj); });
+  m.def("is_status_code_instance",
+        [](handle obj) { return isinstance<absl::StatusCode>(obj); });
+  m.def("is_const_status_code_instance",
+        [](handle obj) { return isinstance<const absl::StatusCode>(obj); });
+
+  m.def("check_statusor_ptr", [](const absl::StatusOr<IntValue*>& statusor) {
+    if (!statusor.ok()) {
+      return -1;
+    }
+    return statusor.value() == nullptr ? 0 : statusor.value()->value;
+  });
+
+  m.def("accept_status_tuple", [](std::tuple<int, absl::Status> pair) {
+    return pybind11::make_tuple(std::get<0>(pair), std::get<1>(pair).code(),
+                                std::string(std::get<1>(pair).message()));
+  });
+
+  m.def("overload_status_ref", [](absl::Status&) { return "mutable"; });
+  m.def("overload_status_ref", [](const absl::Status&) { return "const"; });
+
+  m.def(
+      "make_mutable_status_ref",
+      []() {
+        static absl::Status mutable_status(absl::StatusCode::kCancelled,
+                                           "initial");
+        mutable_status = absl::Status(absl::StatusCode::kCancelled, "initial");
+        return google::DoNotThrowStatus<absl::Status&>(mutable_status);
+      },
+      return_value_policy::reference);
+
+  m.def(
+      "return_owned_status_ptr",
+      [](absl::StatusCode code, const std::string& msg) {
+        return new absl::Status(code, msg);
+      },
+      return_value_policy::take_ownership);
+
+  m.def("throw_ok_status_not_ok",
+        []() { throw google::StatusNotOk(absl::OkStatus()); });
 
   m.def("make_bad_capsule", [](bool pass_name) {
     // https://docs.python.org/3/c-api/capsule.html:
