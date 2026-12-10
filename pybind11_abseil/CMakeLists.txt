@@ -21,6 +21,13 @@ target_link_libraries(
             absl::optional
             absl::span)
 
+# atomic_py_object_slot ========================================================
+
+add_library(atomic_py_object_slot INTERFACE)
+
+target_include_directories(atomic_py_object_slot
+                           INTERFACE $<BUILD_INTERFACE:${TOP_LEVEL_DIR}>)
+
 # ok_status_singleton_lib ======================================================
 
 add_library(ok_status_singleton_lib STATIC ok_status_singleton_lib.cc)
@@ -30,7 +37,9 @@ add_library(pybind11_abseil::ok_status_singleton_lib ALIAS
 target_include_directories(ok_status_singleton_lib
                            INTERFACE $<BUILD_INTERFACE:${TOP_LEVEL_DIR}>)
 
-target_link_libraries(ok_status_singleton_lib PUBLIC absl::status)
+target_link_libraries(
+  ok_status_singleton_lib PUBLIC atomic_py_object_slot absl::no_destructor
+                                 absl::status)
 
 # ok_status_singleton_pyinit_google3 ===========================================
 
@@ -98,7 +107,7 @@ target_link_libraries(
             ok_status_singleton_lib
             status_from_py_exc
             status_not_ok_exception
-            raw_ptr_from_capsule
+            void_ptr_from_capsule
             absl::status
             absl::statusor)
 
@@ -136,15 +145,15 @@ add_library(register_status_bindings STATIC register_status_bindings.cc)
 target_link_libraries(
   register_status_bindings
   PUBLIC absl_casters
+         atomic_py_object_slot
          init_from_tag
          no_throw_status
          ok_status_singleton_lib
          status_caster
          status_not_ok_exception
          utils_pybind11_absl
-         raw_ptr_from_capsule
+         absl::cord
          absl::status
-         absl::statusor
          absl::strings)
 
 # status_pyinit_google3 ========================================================
