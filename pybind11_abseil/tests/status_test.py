@@ -1,8 +1,28 @@
+import gc
+import importlib
+import os
 import pickle
+import sys
+import sysconfig
+import threading
+import weakref
 
 from absl.testing import absltest
 from absl.testing import parameterized
+
 from pybind11_abseil import status
+
+
+class _KeepAliveHolder:
+
+  def __init__(self):
+    self.ref = None
+
+
+class _CustomStatusNotOk(status.StatusNotOk):
+
+  def __str__(self) -> str:
+    return f'custom:{self.message}'
 
 
 class NotACapsule:
@@ -71,6 +91,17 @@ class StatusTest(parameterized.TestCase):
     self.assertEqual(ok_status.to_string(), 'OK')
     self.assertEqual(ok_status.raw_code(), 0)
     self.assertIsNone(ok_status.IgnoreError())
+
+  def test_ok_status_singleton_is_immutable(self):
+    ok_status = status.Status.OkStatus()
+    with self.assertRaises(TypeError):
+      ok_status.update(status.Status(status.StatusCode.INTERNAL, 'bad'))
+    with self.assertRaises(TypeError):
+      ok_status.SetPayload('url', 'payload')
+    with self.assertRaises(TypeError):
+      ok_status.ErasePayload('url')
+    self.assertTrue(ok_status.ok())
+    self.assertEqual(ok_status.AllPayloads(), ())
 
   def test_error_message_malformed_utf8(self):
     malformed_utf8 = b'\x80'
@@ -235,8 +266,192 @@ class StatusTest(parameterized.TestCase):
         f'NotACapsule.as_absl_Status() returned an object ({nm})'
         f' that is not a capsule.')
 
+  def test_free_threaded_gil_remains_disabled(self):
+    if (
+        sysconfig.get_config_var('Py_GIL_DISABLED')
+        and os.environ.get('PYTHON_GIL') != '1'
+    ):
+      self.assertFalse(sys._is_gil_enabled())
+
+  def test_concurrent_mutations_and_reads(self):
+    shared = status.internal_error('initial')
+    other = status.internal_error('other')
+    errors: list[Exception] = []
+    barrier = threading.Barrier(8)
+
+    def writer(thread_id: int) -> None:
+      try:
+        barrier.wait()
+        for i in range(200):
+          key = f'key_{thread_id}_{i % 5}'
+          shared.SetPayload(key, f'val_{i}')
+          if i % 3 == 0:
+            shared.ErasePayload(key)
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    def reader() -> None:
+      try:
+        barrier.wait()
+        for _ in range(200):
+          _ = shared.code()
+          _ = shared.message()
+          _ = shared.to_string()
+          _ = shared.AllPayloads()
+          _ = hash(shared)
+          _ = shared == other
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    threads = [threading.Thread(target=writer, args=(i,)) for i in range(4)] + [
+        threading.Thread(target=reader) for _ in range(4)
+    ]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+    self.assertEmpty(errors)
+
+  def test_concurrent_first_mutation_transition(self):
+    statuses = [status.internal_error(f'msg_{i}') for i in range(200)]
+    ok_statuses = [status.Status() for _ in range(200)]
+    replacement = status.invalid_argument_error('updated')
+    errors: list[Exception] = []
+    barrier = threading.Barrier(6)
+
+    def mutator(kind: int) -> None:
+      try:
+        barrier.wait()
+        for i in range(200):
+          if kind == 0:
+            statuses[i].SetPayload('k', f'v_{i}')
+          else:
+            ok_statuses[i].update(replacement)
+            if i % 4 == 0:
+              _ = statuses[i].as_absl_Status()
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    def reader() -> None:
+      try:
+        barrier.wait()
+        for i in range(200):
+          item_status = statuses[i]
+          _ = item_status.ok()
+          _ = item_status.code()
+          _ = item_status.message()
+          _ = item_status.AllPayloads()
+          _ = item_status == replacement
+          ok_status = ok_statuses[i]
+          _ = ok_status.ok()
+          _ = ok_status.code()
+          _ = ok_status.message()
+      except Exception as exc:  # pylint: disable=broad-exception-caught
+        errors.append(exc)
+
+    threads = [
+        threading.Thread(target=mutator, args=(0,)),
+        threading.Thread(target=mutator, args=(1,)),
+        *[threading.Thread(target=reader) for _ in range(4)],
+    ]
+    for thread in threads:
+      thread.start()
+    for thread in threads:
+      thread.join()
+    self.assertEmpty(errors)
+    for i, item_status in enumerate(statuses):
+      self.assertEqual(item_status.AllPayloads(), ((b'k', f'v_{i}'.encode()),))
+    for ok_status in ok_statuses:
+      self.assertEqual(ok_status, replacement)
+
+  def test_as_absl_status_keeps_temporary_owner_alive(self):
+    def make_temp_status():
+      s = status.resource_exhausted_error('temporary payload')
+      s.SetPayload('type.googleapis.com/example.Payload', b'abc123')
+      return s
+
+    copied = status.Status(
+        status.InitFromTag.capsule, make_temp_status().as_absl_Status()
+    )
+    self.assertEqual(copied.code(), status.StatusCode.RESOURCE_EXHAUSTED)
+    self.assertEqual(copied.message(), 'temporary payload')
+    self.assertEqual(
+        copied.AllPayloads(),
+        ((b'type.googleapis.com/example.Payload', b'abc123'),),
+    )
+
+  def test_duck_typed_as_absl_status_keeps_temporary_owner_alive(self):
+    class TempCapsuleDuck:
+
+      def __init__(self, make_status):
+        self._make_status = make_status
+
+      def as_absl_Status(self):  # pylint: disable=invalid-name
+        return self._make_status().as_absl_Status()
+
+    def make_error():
+      s = status.resource_exhausted_error('temporary duck payload ' * 8)
+      s.SetPayload('type.googleapis.com/example.Payload', b'xyz789')
+      return s
+
+    err_duck = TempCapsuleDuck(make_error)
+    ok_duck = TempCapsuleDuck(status.Status.OkStatus)
+
+    self.assertFalse(status.is_ok(err_duck))
+    self.assertTrue(status.is_ok(ok_duck))
+    self.assertEqual(make_error(), err_duck)
+    self.assertNotEqual(status.Status.OkStatus(), err_duck)
+
+    copied = status.Status(status.InitFromTag.capsule, err_duck)
+    self.assertEqual(copied, make_error())
+
+  def test_module_reexecution_preserves_singleton_types(self):
+    mod_name = status.__name__
+    saved_module = sys.modules[mod_name]
+    try:
+      del sys.modules[mod_name]
+      reloaded = importlib.import_module(mod_name)
+      self.assertIs(reloaded.Status, status.Status)
+      self.assertIs(reloaded.StatusCode, status.StatusCode)
+      self.assertIs(reloaded.StatusNotOk, status.StatusNotOk)
+      self.assertEqual(
+          reloaded.StatusCodeAsInt(reloaded.StatusCode.NOT_FOUND),
+          int(status.StatusCode.NOT_FOUND),
+      )
+      self.assertEqual(
+          reloaded.not_found_error('again'), status.not_found_error('again')
+      )
+    finally:
+      sys.modules[mod_name] = saved_module
+
 
 class StatusNotOkTest(absltest.TestCase):
+
+  def test_status_not_ok_gc_cycle_and_subclass_str(self):
+    error_status = status.internal_error('boom')
+    exc = _CustomStatusNotOk(error_status)
+    self.assertEqual(str(exc), 'custom:boom')
+    self.assertEqual(exc.args, ('custom:boom',))
+
+    holder = _KeepAliveHolder()
+    holder_weak = weakref.ref(holder)
+    cycle_exc = status.StatusNotOk(error_status)
+    setattr(cycle_exc, '_status', holder)
+    self.assertIs(getattr(cycle_exc, '_status'), holder)
+    holder.ref = cycle_exc
+
+    del holder
+    del cycle_exc
+    gc.collect()
+    self.assertIsNone(holder_weak())
+
+  def test_status_not_ok_clone_via_dict(self):
+    original = status.StatusNotOk(status.unavailable_error('retry me'))
+    cloned = BaseException.__new__(type(original), *original.args)
+    cloned.__dict__.update(original.__dict__)
+    self.assertEqual(cloned.status, original.status)
+    self.assertEqual(cloned.code, original.code)
+    self.assertEqual(cloned.message, 'retry me')
 
   def test_build_status_not_ok_enum(self):
     e = status.BuildStatusNotOk(status.StatusCode.INVALID_ARGUMENT, 'Msg enum.')

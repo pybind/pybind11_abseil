@@ -9,8 +9,13 @@ PyObject* this_module_init() noexcept {
   PYBIND11_CHECK_PYTHON_VERSION
   PYBIND11_ENSURE_INTERNALS_READY
   static pybind11::module_::module_def module_def_status;
+#ifdef Py_GIL_DISABLED
+  auto m = pybind11::module_::create_extension_module(
+      "status", nullptr, &module_def_status, pybind11::mod_gil_not_used());
+#else
   auto m = pybind11::module_::create_extension_module("status", nullptr,
                                                       &module_def_status);
+#endif
   try {
     pybind11::google::internal::RegisterStatusBindings(m);
     return m.ptr();
