@@ -29,5 +29,15 @@ static struct PyModuleDef ThisModuleDef = {
 
 extern "C" PyObject*
 GooglePyInit_google3_third__party_pybind11__abseil_ok__status__singleton() {
-  return PyModule_Create(&ThisModuleDef);
+  PyObject* module = PyModule_Create(&ThisModuleDef);
+  if (module == nullptr) {
+    return nullptr;
+  }
+#ifdef Py_GIL_DISABLED
+  if (PyUnstable_Module_SetGIL(module, Py_MOD_GIL_NOT_USED) < 0) {
+    Py_DECREF(module);
+    return nullptr;
+  }
+#endif
+  return module;
 }
