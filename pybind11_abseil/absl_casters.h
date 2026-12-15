@@ -39,12 +39,15 @@
 // Must NOT appear before at least one pybind11 include.
 #include <datetime.h>  // Python datetime builtin.
 
+#include <atomic>
 #include <cmath>
 #include <complex>
 #include <cstdint>
 #include <cstring>
+#include <stdexcept>
 #include <tuple>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "absl/cleanup/cleanup.h"
@@ -95,10 +98,36 @@ struct type_caster<absl::TimeZone> {
 
 namespace internal {
 
-inline void EnsurePyDateTime_IMPORT() {
-  if (PyDateTimeAPI == nullptr) {
-    PyDateTime_IMPORT;
+#ifndef _PY_DATETIME_IMPL
+// Upstream CPython 3.10-3.14 declares `static PyDateTime_CAPI *PyDateTimeAPI`
+// in <datetime.h> with no inline reference. Reference it from a static inline
+// helper (internal linkage, avoiding ODR issues) to suppress -Wunused-variable
+// when consumers include Python headers via -I under GCC.
+static inline void SuppressUnusedPyDateTimeAPI() {
+  static_cast<void>(::PyDateTimeAPI);
+}
+#endif
+
+// Returns the cached Python datetime C API table, importing it on first use.
+// Free-threading safe (requires an attached Python thread state).
+inline const PyDateTime_CAPI* GetPyDateTimeAPI() {
+  static std::atomic<const PyDateTime_CAPI*> cached_api{nullptr};
+  const PyDateTime_CAPI* api = cached_api.load(std::memory_order_acquire);
+  if (api != nullptr) {
+    return api;
   }
+  api = static_cast<const PyDateTime_CAPI*>(
+      PyCapsule_Import(PyDateTime_CAPSULE_NAME, 0));
+  if (api == nullptr) {
+    throw error_already_set();
+  }
+  const PyDateTime_CAPI* expected = nullptr;
+  if (!cached_api.compare_exchange_strong(expected, api,
+                                          std::memory_order_release,
+                                          std::memory_order_acquire)) {
+    return expected;
+  }
+  return api;
 }
 
 constexpr int64_t GetInt64PythonErrorIndicatorSet = INT64_MAX;
@@ -170,7 +199,7 @@ struct type_caster<absl::Duration> {
   // Conversion part 1 (Python->C++)
   bool load(handle src, bool convert) {
     // As early as possible to avoid mid-process surprises.
-    internal::EnsurePyDateTime_IMPORT();
+    const PyDateTime_CAPI* datetime_api = internal::GetPyDateTimeAPI();
     if (!convert) {
       return false;
     }
@@ -182,7 +211,7 @@ struct type_caster<absl::Duration> {
       value = absl::Seconds(src.cast<int64_t>());
       return true;
     }
-    if (PyTime_Check(src.ptr())) {
+    if (PyObject_TypeCheck(src.ptr(), datetime_api->TimeType)) {
       value = absl::Hours(PyDateTime_TIME_GET_HOUR(src.ptr())) +
               absl::Minutes(PyDateTime_TIME_GET_MINUTE(src.ptr())) +
               absl::Seconds(PyDateTime_TIME_GET_SECOND(src.ptr())) +
@@ -233,18 +262,16 @@ struct type_caster<absl::Time> {
   // Conversion part 1 (Python->C++)
   bool load(handle src, bool convert) {
     // As early as possible to avoid mid-process surprises.
-    internal::EnsurePyDateTime_IMPORT();
-    if (PyDateTime_Check(src.ptr())) {
-         absl::TimeZone::CivilInfo civil = {
-            absl::CivilSecond(
-              PyDateTime_GET_YEAR(src.ptr()),
-              PyDateTime_GET_MONTH(src.ptr()),
-              PyDateTime_GET_DAY(src.ptr()),
-              PyDateTime_DATE_GET_HOUR(src.ptr()),
-              PyDateTime_DATE_GET_MINUTE(src.ptr()),
-              PyDateTime_DATE_GET_SECOND(src.ptr())),
-              absl::Microseconds(PyDateTime_DATE_GET_MICROSECOND(src.ptr()))
-        };
+    const PyDateTime_CAPI* datetime_api = internal::GetPyDateTimeAPI();
+    if (PyObject_TypeCheck(src.ptr(), datetime_api->DateTimeType)) {
+      absl::TimeZone::CivilInfo civil = {
+          absl::CivilSecond(PyDateTime_GET_YEAR(src.ptr()),
+                            PyDateTime_GET_MONTH(src.ptr()),
+                            PyDateTime_GET_DAY(src.ptr()),
+                            PyDateTime_DATE_GET_HOUR(src.ptr()),
+                            PyDateTime_DATE_GET_MINUTE(src.ptr()),
+                            PyDateTime_DATE_GET_SECOND(src.ptr())),
+          absl::Microseconds(PyDateTime_DATE_GET_MICROSECOND(src.ptr()))};
 
       if (internal::is_special_datetime(civil,
         internal::kDatetimeInfiniteFuture)) {
@@ -270,12 +297,11 @@ struct type_caster<absl::Time> {
         return true;
       }
       if (PyFloat_Check(src.ptr())) {
-        value = absl::time_internal::FromUnixDuration(absl::Seconds(
-            src.cast<double>()));
+        value = absl::UnixEpoch() + absl::Seconds(src.cast<double>());
         return true;
       }
     }
-    if (PyDate_Check(src.ptr())) {
+    if (PyObject_TypeCheck(src.ptr(), datetime_api->DateType)) {
       value = absl::FromCivil(absl::CivilSecond(PyDateTime_GET_YEAR(src.ptr()),
                                             PyDateTime_GET_MONTH(src.ptr()),
                                             PyDateTime_GET_DAY(src.ptr()),
@@ -289,25 +315,25 @@ struct type_caster<absl::Time> {
   // Conversion part 2 (C++ -> Python)
   static handle cast(const absl::Time& src, return_value_policy, handle) {
     // As early as possible to avoid mid-process surprises.
-    internal::EnsurePyDateTime_IMPORT();
+    const PyDateTime_CAPI* datetime_api = internal::GetPyDateTimeAPI();
     // This function truncates fractional microseconds as the python datetime
     // objects cannot support a resolution higher than this.
     if (src == absl::InfiniteFuture()) {
-      return PyDateTimeAPI->DateTime_FromDateAndTime(
-          9999, 12, 31, 23, 59, 59, 999999, PyDateTimeAPI->TimeZone_UTC,
-          PyDateTimeAPI->DateTimeType);
+      return datetime_api->DateTime_FromDateAndTime(
+          9999, 12, 31, 23, 59, 59, 999999, datetime_api->TimeZone_UTC,
+          datetime_api->DateTimeType);
     }
     if (src == absl::InfinitePast()) {
-      return PyDateTimeAPI->DateTime_FromDateAndTime(
-          1, 1, 1, 0, 0, 0, 0, PyDateTimeAPI->TimeZone_UTC,
-          PyDateTimeAPI->DateTimeType);
+      return datetime_api->DateTime_FromDateAndTime(1, 1, 1, 0, 0, 0, 0,
+                                                    datetime_api->TimeZone_UTC,
+                                                    datetime_api->DateTimeType);
     }
     absl::TimeZone::CivilInfo info = absl::UTCTimeZone().At(src);
-    return PyDateTimeAPI->DateTime_FromDateAndTime(
+    return datetime_api->DateTime_FromDateAndTime(
         info.cs.year(), info.cs.month(), info.cs.day(), info.cs.hour(),
         info.cs.minute(), info.cs.second(),
         static_cast<int>(info.subsecond / absl::Microseconds(1)),
-        PyDateTimeAPI->TimeZone_UTC, PyDateTimeAPI->DateTimeType);
+        datetime_api->TimeZone_UTC, datetime_api->DateTimeType);
   }
 };
 
