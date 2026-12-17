@@ -8,7 +8,9 @@ import array
 import contextlib
 import datetime
 import os
+import subprocess
 import sys
+import sysconfig
 import threading
 import time
 from typing import Iterator
@@ -638,5 +640,140 @@ class AbslVariantTest(absltest.TestCase):
     self.assertIsNone(absl_example.make_variant())
 
 
+def _is_free_threaded() -> bool:
+  if not sysconfig.get_config_var('Py_GIL_DISABLED'):
+    return False
+  gil_xoption = sys._xoptions.get('gil')
+  if gil_xoption is not None:
+    return gil_xoption == '0'
+  if sys.flags.ignore_environment:
+    return True
+  return os.environ.get('PYTHON_GIL') != '1'
+
+
+_IS_FREE_THREADED = _is_free_threaded()
+_COLD_START_WORKER_ENV = 'PYBIND11_ABSEIL_COLD_START_ABSL_CASTERS_WORKER'
+_COLD_START_THREADS = 8
+_COLD_START_PROCESSES = 4
+_COLD_START_BARRIER_TIMEOUT_S = 10
+_COLD_START_TIMEOUT_S = 120
+
+
+def _cold_start_command() -> list[str]:
+  if sys.executable and (
+      __name__ != '__main__' or sys.argv[0].endswith('.py')
+  ):
+    return [sys.executable, os.path.abspath(__file__)]
+  return [sys.argv[0]]
+
+
+def _cold_start_datetime_worker(num_threads: int) -> None:
+  """Races first-time GetPyDateTimeAPI() initialization across threads.
+
+  `datetime` is already in `sys.modules` from module-level imports, so this
+  covers concurrent `cached_api` initialization and `PyCapsule_Import` lookup.
+
+  Args:
+    num_threads: Number of concurrent worker threads to synchronize on the
+      barrier.
+
+  Raises:
+    RuntimeError: If any worker thread records an exception.
+    AssertionError: If free-threaded Python re-enables the GIL during the test.
+  """
+  barrier = threading.Barrier(
+      num_threads, timeout=_COLD_START_BARRIER_TIMEOUT_S
+  )
+  errors: list[Exception] = []
+  sample_dt = datetime.datetime(
+      2024, 6, 15, 12, 30, 45, 500000, tzinfo=datetime.timezone.utc
+  )
+  sample_date = datetime.date(2024, 6, 15)
+  expected_date_dt = datetime.datetime(2024, 6, 15).astimezone()
+  sample_time = datetime.time(1, 2, 3, 400000)
+  sample_delta = datetime.timedelta(seconds=3723, microseconds=400000)
+
+  def caller(index: int) -> None:
+    try:
+      barrier.wait()
+      if index % 4 == 0:
+        out = absl_example.roundtrip_time(sample_dt)
+        if out != sample_dt:
+          raise AssertionError(f'roundtrip_time mismatch: {out!r}')
+      elif index % 4 == 1:
+        out = absl_example.roundtrip_time(sample_date)
+        if out != expected_date_dt:
+          raise AssertionError(
+              f'roundtrip_time(date) mismatch: {out!r} != {expected_date_dt!r}'
+          )
+      elif index % 4 == 2:
+        out = absl_example.roundtrip_duration(sample_time)
+        if out != sample_delta:
+          raise AssertionError(f'roundtrip_duration(time) mismatch: {out!r}')
+      else:
+        out = absl_example.make_datetime(1718454645.5)
+        if out != sample_dt:
+          raise AssertionError(f'make_datetime mismatch: {out!r}')
+    # Capture any worker thread exception to report from the child process.
+    except Exception as exc:  # pylint: disable=broad-exception-caught
+      errors.append(exc)
+
+  threads = [
+      threading.Thread(target=caller, args=(i,)) for i in range(num_threads)
+  ]
+  started_threads: list[threading.Thread] = []
+  try:
+    for thread in threads:
+      thread.start()
+      started_threads.append(thread)
+  except Exception:
+    barrier.abort()
+    for thread in started_threads:
+      thread.join()
+    raise
+  for thread in started_threads:
+    thread.join()
+
+  if errors:
+    raise RuntimeError(f'Worker errors: {errors!r}')
+  if _IS_FREE_THREADED and sys._is_gil_enabled():
+    raise AssertionError(
+        'GIL was re-enabled during concurrent cold-start absl_casters test.'
+    )
+
+
+class AbslFreeThreadingTest(absltest.TestCase):
+
+  def test_free_threaded_gil_remains_disabled(self):
+    if not _IS_FREE_THREADED:
+      self.skipTest('Requires free-threaded Python.')
+    self.assertFalse(sys._is_gil_enabled())
+
+  def test_concurrent_cold_start_datetime_casters(self):
+    if os.environ.get(_COLD_START_WORKER_ENV) == '1':
+      self.fail('Cold-start worker re-entered test suite instead of worker.')
+    env = {**os.environ, _COLD_START_WORKER_ENV: '1'}
+    if sysconfig.get_config_var('Py_GIL_DISABLED'):
+      env['PYTHON_GIL'] = '0' if _IS_FREE_THREADED else '1'
+    cmd = _cold_start_command()
+    for _ in range(_COLD_START_PROCESSES):
+      result = subprocess.run(
+          cmd,
+          env=env,
+          capture_output=True,
+          text=True,
+          timeout=_COLD_START_TIMEOUT_S,
+          check=False,
+      )
+      self.assertEqual(
+          result.returncode,
+          0,
+          msg=f'stdout:\n{result.stdout}\nstderr:\n{result.stderr}',
+      )
+
+
 if __name__ == '__main__':
-  absltest.main()
+  if os.environ.get(_COLD_START_WORKER_ENV) == '1':
+    _cold_start_datetime_worker(_COLD_START_THREADS)
+  else:
+    absltest.main()

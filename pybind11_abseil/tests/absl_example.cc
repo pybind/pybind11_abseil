@@ -374,7 +374,7 @@ static_assert(!std::is_const<int*>::value);
 static_assert(
     !std::is_const<const int*>::value);  // int is const, pointer is not.
 
-PYBIND11_MODULE(absl_example, m) {
+PYBIND11_MODULE(absl_example, m, pybind11::mod_gil_not_used()) {
   m.attr("PYBIND11_HAS_RETURN_VALUE_POLICY_CLIF_AUTOMATIC") =
 #if defined(PYBIND11_HAS_RETURN_VALUE_POLICY_CLIF_AUTOMATIC)
       true;
